@@ -1,0 +1,101 @@
+name: Extract Cloudstream source archive
+
+on:
+  push:
+    paths:
+      - '**/*.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cloudstream-source-extract
+  cancel-in-progress: false
+
+jobs:
+  extract-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Extract source files from ZIP archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extracted
+          found_archive=0
+          copied_total=0
+
+          while IFS= read -r -d '' archive; do
+            found_archive=1
+            filename="$(basename "$archive")"
+            folder="${filename%.*}"
+            destination="extracted/$folder"
+            temp_dir="$(mktemp -d)"
+
+            echo "Processing: $archive"
+            unzip -q "$archive" -d "$temp_dir"
+            mkdir -p "$destination"
+
+            mapfile -d '' source_files < <(
+              find "$temp_dir" -type d \( -name .git -o -name .gradle -o -name build -o -name node_modules -o -name .idea \) -prune -o \
+                -type f \( \
+                  -iname '*.kt' -o -iname '*.java' -o -iname '*.smali' -o \
+                  -iname '*.json' -o -iname '*.xml' -o -iname '*.gradle' -o \
+                  -iname '*.kts' -o -iname '*.properties' -o -iname '*.toml' -o \
+                  -iname '*.yaml' -o -iname '*.yml' -o -iname '*.md' -o \
+                  -iname '*.txt' -o -iname '*.pro' -o -iname '*.cfg' -o \
+                  -iname '*.conf' -o -iname '*.sh' -o -iname '*.py' -o \
+                  -iname '*.js' -o -iname '*.ts' -o -iname '*.html' -o \
+                  -iname '*.css' \
+                \) -print0
+            )
+
+            copied_this_archive=0
+            for source_file in "${source_files[@]}"; do
+              relative_path="${source_file#"$temp_dir"/}"
+
+              case "$relative_path" in
+                */local.properties|local.properties|*/.env|.env|*/.env.*|.env.*|*.jks|*.keystore|*.p12|*.pfx)
+                  echo "Skipping sensitive/local file: $relative_path"
+                  continue
+                  ;;
+              esac
+
+              mkdir -p "$destination/$(dirname "$relative_path")"
+              cp "$source_file" "$destination/$relative_path"
+              copied_this_archive=$((copied_this_archive + 1))
+            done
+
+            rm -rf "$temp_dir"
+            echo "Copied $copied_this_archive source/config files from $filename"
+            copied_total=$((copied_total + copied_this_archive))
+          done < <(find . -type f -iname '*.zip' -not -path './.git/*' -not -path './extracted/*' -print0)
+
+          if [ "$found_archive" -eq 0 ]; then
+            echo "No ZIP archive found. Upload a .zip file to the repository root and run again."
+            exit 1
+          fi
+
+          if [ "$copied_total" -eq 0 ]; then
+            echo "No supported source/config files were found in the ZIP archives."
+            exit 1
+          fi
+
+      - name: Commit extracted source files
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add extracted/
+          if git diff --cached --quiet; then
+            echo "No extracted source changes to commit."
+            exit 0
+          fi
+          git commit -m "Extract Cloudstream source files"
+          git push
