@@ -10,7 +10,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  actions: write
 
 concurrency:
   group: cloudstream-source-extract
@@ -20,11 +21,22 @@ jobs:
   extract-source:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: true
-          ref: main
+      - name: Download repository snapshot through GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p workspace
+          curl --fail --location --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.ref_name }}" \
+            -o /tmp/repository.zip
+          unzip -q /tmp/repository.zip -d /tmp/repository
+          root="$(find /tmp/repository -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          test -n "$root"
+          cp -a "$root"/. workspace/
+          find workspace -maxdepth 2 -type f | head -40
 
       - name: Install 7-Zip
         run: |
@@ -33,6 +45,7 @@ jobs:
 
       - name: Extract ZIP or multipart RAR archives
         shell: bash
+        working-directory: workspace
         run: |
           set -euo pipefail
           mkdir -p extracted
@@ -42,77 +55,46 @@ jobs:
           while IFS= read -r -d '' archive; do
             filename="$(basename "$archive")"
             lower_name="$(printf '%s' "$filename" | tr '[:upper:]' '[:lower:]')"
-
-            # For split RAR archives, extract only the first volume.
-            if [[ "$lower_name" =~ \.part[0-9]+\.rar$ ]] && [[ ! "$lower_name" =~ \.part1\.rar$ ]]; then
-              continue
-            fi
-            if [[ "$lower_name" =~ \.r[0-9][0-9]$ ]]; then
-              continue
-            fi
+            if [[ "$lower_name" =~ \.part[0-9]+\.rar$ ]] && [[ ! "$lower_name" =~ \.part1\.rar$ ]]; then continue; fi
+            if [[ "$lower_name" =~ \.r[0-9][0-9]$ ]]; then continue; fi
 
             found_archive=1
             folder="${filename%.*}"
             folder="${folder%.part1}"
             destination="extracted/$folder"
             temp_dir="$(mktemp -d)"
-
             echo "Processing archive set starting at: $archive"
             7zz x -y "-o$temp_dir" "$archive"
 
             mkdir -p "$destination"
             mapfile -d '' source_files < <(
               find "$temp_dir" -type d \( -name .git -o -name .gradle -o -name build -o -name node_modules -o -name .idea \) -prune -o \
-                -type f \( \
-                  -iname '*.kt' -o -iname '*.java' -o -iname '*.smali' -o \
-                  -iname '*.json' -o -iname '*.xml' -o -iname '*.gradle' -o \
-                  -iname '*.kts' -o -iname '*.properties' -o -iname '*.toml' -o \
-                  -iname '*.yaml' -o -iname '*.yml' -o -iname '*.md' -o \
-                  -iname '*.txt' -o -iname '*.pro' -o -iname '*.cfg' -o \
-                  -iname '*.conf' -o -iname '*.sh' -o -iname '*.py' -o \
-                  -iname '*.js' -o -iname '*.ts' -o -iname '*.html' -o \
-                  -iname '*.css' \
-                \) -print0
+                -type f \( -iname '*.kt' -o -iname '*.java' -o -iname '*.smali' -o -iname '*.json' -o -iname '*.xml' -o -iname '*.gradle' -o -iname '*.kts' -o -iname '*.properties' -o -iname '*.toml' -o -iname '*.yaml' -o -iname '*.yml' -o -iname '*.md' -o -iname '*.txt' -o -iname '*.pro' -o -iname '*.cfg' -o -iname '*.conf' -o -iname '*.sh' -o -iname '*.py' -o -iname '*.js' -o -iname '*.ts' -o -iname '*.html' -o -iname '*.css' \) -print0
             )
-
             copied_this_archive=0
             for source_file in "${source_files[@]}"; do
               relative_path="${source_file#"$temp_dir"/}"
               case "$relative_path" in
-                */local.properties|local.properties|*/.env|.env|*/.env.*|.env.*|*.jks|*.keystore|*.p12|*.pfx)
-                  echo "Skipping sensitive/local file: $relative_path"
-                  continue
-                  ;;
+                */local.properties|local.properties|*/.env|.env|*/.env.*|.env.*|*.jks|*.keystore|*.p12|*.pfx) continue ;;
               esac
               mkdir -p "$destination/$(dirname "$relative_path")"
               cp "$source_file" "$destination/$relative_path"
               copied_this_archive=$((copied_this_archive + 1))
             done
-
             rm -rf "$temp_dir"
-            echo "Copied $copied_this_archive source/config files from archive set."
+            echo "Copied $copied_this_archive source/config files."
             copied_total=$((copied_total + copied_this_archive))
           done < <(find . -type f \( -iname '*.zip' -o -iname '*.rar' \) -not -path './.git/*' -not -path './extracted/*' -print0)
 
-          if [ "$found_archive" -eq 0 ]; then
-            echo "No supported ZIP or first-volume RAR archive found."
-            exit 1
-          fi
-          if [ "$copied_total" -eq 0 ]; then
-            echo "No supported source/config files were found in the archive."
-            exit 1
-          fi
+          test "$found_archive" -gt 0 || { echo "No supported archive found"; exit 1; }
+          test "$copied_total" -gt 0 || { echo "No source/config files extracted"; exit 1; }
+          echo "TOTAL_EXTRACTED_FILES=$copied_total"
 
-      - name: Commit extracted source files
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add extracted/
-          if git diff --cached --quiet; then
-            echo "No extracted source changes to commit."
-            exit 0
-          fi
-          git commit -m "Extract Cloudstream source files"
-          git push
+      - name: Upload extracted source as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudstream-source-extracted
+          path: workspace/extracted/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 7
