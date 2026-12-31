@@ -70,7 +70,7 @@ jobs:
 
             # Some multipart archives contain another ZIP/RAR rather than source files directly.
             for depth in 1 2 3 4; do
-              mapfile -d '' nested_archives < <(find "$temp_dir" -type f \\( -iname '*.zip' -o -iname '*.rar' \\) -print0)
+              mapfile -d '' nested_archives < <(find "$temp_dir" -type f \( -iname '*.zip' -o -iname '*.rar' \) -print0)
               [[ ${#nested_archives[@]} -gt 0 ]] || break
               for nested in "${nested_archives[@]}"; do
                 nested_dir="${nested%/*}/nested_${depth}_$(basename "$nested")"
