@@ -42,7 +42,8 @@ jobs:
       - name: Install 7-Zip
         run: |
           sudo apt-get update
-          sudo apt-get install -y 7zip
+          sudo apt-get install -y 7zip p7zip-full
+          if command -v 7zz >/dev/null 2>&1; then echo 'SEVEN_ZIP=7zz' >> "$GITHUB_ENV"; elif command -v 7z >/dev/null 2>&1; then echo 'SEVEN_ZIP=7z' >> "$GITHUB_ENV"; elif command -v 7zzs >/dev/null 2>&1; then echo 'SEVEN_ZIP=7zzs' >> "$GITHUB_ENV"; else echo 'No supported 7-Zip executable found'; exit 1; fi
 
       - name: Extract ZIP or multipart RAR archives
         shell: bash
@@ -65,7 +66,7 @@ jobs:
             destination="extracted/$folder"
             temp_dir="$(mktemp -d)"
             echo "Processing archive set starting at: $archive"
-            7zz x -y "-o$temp_dir" "$archive"
+            "$SEVEN_ZIP" x -y "-o$temp_dir" "$archive"
 
             mkdir -p "$destination"
             mapfile -d '' source_files < <(
