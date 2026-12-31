@@ -5,6 +5,8 @@ on:
     paths:
       - '*.zip'
       - '**/*.zip'
+      - '*.rar'
+      - '**/*.rar'
   workflow_dispatch:
 
 permissions:
@@ -23,7 +25,12 @@ jobs:
         with:
           persist-credentials: true
 
-      - name: Extract source files from ZIP archives
+      - name: Install 7-Zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y 7zip
+
+      - name: Extract ZIP or multipart RAR archives
         shell: bash
         run: |
           set -euo pipefail
@@ -32,16 +39,27 @@ jobs:
           copied_total=0
 
           while IFS= read -r -d '' archive; do
-            found_archive=1
             filename="$(basename "$archive")"
+            lower_name="$(printf '%s' "$filename" | tr '[:upper:]' '[:lower:]')"
+
+            # For split RAR archives, extract only the first volume.
+            if [[ "$lower_name" =~ \.part[0-9]+\.rar$ ]] && [[ ! "$lower_name" =~ \.part1\.rar$ ]]; then
+              continue
+            fi
+            if [[ "$lower_name" =~ \.r[0-9][0-9]$ ]]; then
+              continue
+            fi
+
+            found_archive=1
             folder="${filename%.*}"
+            folder="${folder%.part1}"
             destination="extracted/$folder"
             temp_dir="$(mktemp -d)"
 
-            echo "Processing: $archive"
-            unzip -q "$archive" -d "$temp_dir"
-            mkdir -p "$destination"
+            echo "Processing archive set starting at: $archive"
+            7zz x -y "-o$temp_dir" "$archive"
 
+            mkdir -p "$destination"
             mapfile -d '' source_files < <(
               find "$temp_dir" -type d \( -name .git -o -name .gradle -o -name build -o -name node_modules -o -name .idea \) -prune -o \
                 -type f \( \
@@ -59,31 +77,28 @@ jobs:
             copied_this_archive=0
             for source_file in "${source_files[@]}"; do
               relative_path="${source_file#"$temp_dir"/}"
-
               case "$relative_path" in
                 */local.properties|local.properties|*/.env|.env|*/.env.*|.env.*|*.jks|*.keystore|*.p12|*.pfx)
                   echo "Skipping sensitive/local file: $relative_path"
                   continue
                   ;;
               esac
-
               mkdir -p "$destination/$(dirname "$relative_path")"
               cp "$source_file" "$destination/$relative_path"
               copied_this_archive=$((copied_this_archive + 1))
             done
 
             rm -rf "$temp_dir"
-            echo "Copied $copied_this_archive source/config files from $filename"
+            echo "Copied $copied_this_archive source/config files from archive set."
             copied_total=$((copied_total + copied_this_archive))
-          done < <(find . -type f -iname '*.zip' -not -path './.git/*' -not -path './extracted/*' -print0)
+          done < <(find . -type f \( -iname '*.zip' -o -iname '*.rar' \) -not -path './.git/*' -not -path './extracted/*' -print0)
 
           if [ "$found_archive" -eq 0 ]; then
-            echo "No ZIP archive found. Upload a .zip file to the repository root and run again."
+            echo "No supported ZIP or first-volume RAR archive found."
             exit 1
           fi
-
           if [ "$copied_total" -eq 0 ]; then
-            echo "No supported source/config files were found in the ZIP archives."
+            echo "No supported source/config files were found in the archive."
             exit 1
           fi
 
